@@ -293,7 +293,7 @@ or atomic transaction between the two databases.
 | `applications` | User, role, status (`pending`, `accepted`, `rejected`, `withdrawn`), and applied time. A unique constraint prevents duplicate `(user_id, role_id)` records. |
 | `milestones` | Project, title, due time, and completion state. |
 | `profile_vectors` | Optional user-linked, 384-dimensional pgvector embedding and update time for vector-search experiments; not the main API's profile store. |
-| `benchmark_events` | Range-partitioned event time, optional user/project IDs, event type, and JSONB payload for research workloads. |
+| `benchmark_events` | Range-partitioned research events; primary key: `(event_id, created_at)` to include the partition key. Optional user/project IDs are intentionally not foreign keys. |
 
 Relationship sketch:
 
@@ -319,6 +319,80 @@ primary keys on those junctions prevent duplicate associations. The
 `benchmark_events` user/project IDs are not foreign keys; that table is
 partitioned research data rather than part of the application relationship
 graph.
+
+### Functional dependencies and BCNF assessment
+
+To justify BCNF, state the functional dependencies (FDs) that hold for the
+application data, identify each relation's candidate keys, and check that
+every determinant of a non-trivial FD is a superkey. Under the dependencies
+shown below—and assuming there are no additional business rules that imply
+other FDs—all PostgreSQL base tables shown here satisfy BCNF:
+
+| Relation | Candidate key(s) | Non-trivial FD(s) |
+|---|---|---|
+| `users` | `user_id`; `email` | `user_id` or `email` → all other columns |
+| `projects` | `project_id` | `project_id` → all other columns |
+| `project_roles` | `role_id` | `role_id` → all other columns |
+| `skills` | `skill_id`; `canonical_name` | `skill_id` or `canonical_name` → all other columns |
+| `user_skills` | (`user_id`, `skill_id`) | (`user_id`, `skill_id`) → `proficiency`, `years_used` |
+| `role_skills` | (`role_id`, `skill_id`) | (`role_id`, `skill_id`) → `importance` |
+| `applications` | `application_id`; (`user_id`, `role_id`) | Either key → the other columns |
+| `milestones` | `milestone_id` | `milestone_id` → all other columns |
+| `profile_vectors` | `user_id` | `user_id` → `embedding`, `updated_at` |
+| `benchmark_events` | (`event_id`, `created_at`) | (`event_id`, `created_at`) → all other columns |
+
+For each listed FD, the determinant is a candidate key and therefore a
+superkey, which is the BCNF test. The alternate keys for `users`, `skills`,
+and `applications` follow from their `UNIQUE` constraints. For the
+partitioned `benchmark_events` table, PostgreSQL requires a primary or unique
+constraint to include the partition key, so its declared key is the pair
+`(event_id, created_at)`. Foreign keys, `CHECK` constraints, and generated
+IDs alone do not establish additional functional dependencies. The regular
+and materialized views are derived queries, not base relations in this
+assessment; MongoDB documents are also outside relational normal-form
+analysis.
+
+To inspect the candidate keys PostgreSQL actually enforces, run this query
+against the initialized database. It should show the primary keys and the
+alternate unique keys listed above:
+
+For an existing Docker database volume, first apply the key migration from
+PowerShell at the repository root, then open a PostgreSQL prompt:
+
+```powershell
+Get-Content .\sql\03_bcnf_keys.sql | docker compose exec -T postgres psql -U skillsync -d skillsync -v ON_ERROR_STOP=1
+docker compose exec -it postgres psql -U skillsync -d skillsync
+```
+
+Fresh databases get the same key from `sql/01_schema.sql`; the migration is
+safe to rerun.
+
+```sql
+SELECT c.relname AS relation,
+       CASE con.contype WHEN 'p' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END AS key_type,
+       string_agg(a.attname, ', ' ORDER BY k.ordinality) AS key_columns
+FROM pg_constraint con
+JOIN pg_class c ON c.oid = con.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ordinality)
+    ON TRUE
+JOIN pg_attribute a
+    ON a.attrelid = c.oid AND a.attnum = k.attnum
+WHERE n.nspname = 'public'
+  AND c.relname IN (
+      'users', 'projects', 'project_roles', 'skills', 'user_skills',
+      'role_skills', 'applications', 'milestones', 'profile_vectors',
+      'benchmark_events'
+  )
+  AND con.contype IN ('p', 'u')
+GROUP BY c.relname, con.contype, con.conname
+ORDER BY c.relname, key_type, key_columns;
+```
+
+This catalog check verifies declared keys, not every possible business FD:
+BCNF's final proof also depends on the stated domain assumptions. For an
+existing PostgreSQL volume, the migration adds the partition-compatible key
+if missing and errors if a different primary key is already present.
 
 ### MongoDB collections and document shape
 

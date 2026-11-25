@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS milestones (
 CREATE TABLE IF NOT EXISTS profile_vectors (
  user_id BIGINT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE, embedding vector(384) NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS benchmark_events (
- event_id BIGSERIAL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), user_id BIGINT, project_id BIGINT,
- event_type TEXT NOT NULL, payload JSONB) PARTITION BY RANGE(created_at);
+ event_id BIGSERIAL NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), user_id BIGINT, project_id BIGINT,
+ event_type TEXT NOT NULL, payload JSONB, PRIMARY KEY (event_id, created_at)) PARTITION BY RANGE(created_at);
 CREATE TABLE IF NOT EXISTS benchmark_events_2026 PARTITION OF benchmark_events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
 CREATE TABLE IF NOT EXISTS benchmark_events_2027 PARTITION OF benchmark_events FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
 CREATE INDEX IF NOT EXISTS idx_users_availability ON users(availability_hours);
