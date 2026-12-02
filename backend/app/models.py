@@ -57,6 +57,7 @@ class MatchRequest(BaseModel):
 
 class ApplicationRequest(BaseModel):
     role_id: int = Field(gt=0)
+    assessment_answers: list[int] | None = Field(default=None, max_length=10)
 
 
 class ProjectRoleCreate(BaseModel):
@@ -127,3 +128,59 @@ class ProjectContextCreate(BaseModel):
     project_id: int = Field(gt=0)
     description: str = Field(min_length=1, max_length=10000)
     required_technologies: list[str] = Field(default_factory=list, max_length=50)
+    tech_stack_notes: str = Field(default="", max_length=5000)
+    project_goals: list[str] = Field(default_factory=list, max_length=20)
+    team_culture: str = Field(default="", max_length=2000)
+
+    @field_validator("required_technologies", "project_goals")
+    @classmethod
+    def clean_list(cls, values: list[str]) -> list[str]:
+        return [value.strip() for value in values if value.strip()]
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: Literal["accepted", "rejected", "withdrawn"]
+
+
+class MessageCreate(BaseModel):
+    recipient_id: int = Field(gt=0)
+    role_id: int | None = Field(default=None, gt=0)
+    project_id: int | None = Field(default=None, gt=0)
+    body: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("body")
+    @classmethod
+    def clean_body(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Message body cannot be empty")
+        return normalized
+
+
+class EndorsementCreate(BaseModel):
+    endorsed_id: int = Field(gt=0)
+    skill: str = Field(min_length=1, max_length=80)
+    project_id: int = Field(gt=0)
+    comment: str = Field(default="", max_length=1000)
+
+    @field_validator("skill", "comment")
+    @classmethod
+    def clean_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class MilestoneCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    due_at: str = Field(min_length=4, max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 2:
+            raise ValueError("Milestone title must contain at least two characters")
+        return normalized
+
+
+class MilestoneUpdate(BaseModel):
+    completed: bool

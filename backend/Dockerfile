@@ -1,18 +1,26 @@
+# syntax=docker/dockerfile:1
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HF_HOME=/home/app/.cache/huggingface
+    HF_HOME=/home/app/.cache/huggingface \
+    UV_HTTP_TIMEOUT=30 \
+    UV_HTTP_RETRIES=5 \
+    UV_CONCURRENT_DOWNLOADS=4
 
 WORKDIR /app
 
 RUN groupadd --system app && useradd --system --gid app --create-home app
 
+COPY --from=ghcr.io/astral-sh/uv:0.7.2 /uv /usr/local/bin/uv
+
 COPY backend/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir \
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system \
         --index-url https://download.pytorch.org/whl/cpu \
-        "torch>=2.3,<3" \
-    && pip install --no-cache-dir -r requirements.txt
+        "torch>=2.3,<3"
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system -r requirements.txt
 
 COPY backend/app ./app
 COPY scripts ./scripts

@@ -3,7 +3,7 @@ import random
 
 from faker import Faker
 
-from .db import pg_conn, profiles
+from .db import contexts, pg_conn, profiles, setup_mongo_collections
 from .semantic import embed
 
 fake = Faker()
@@ -459,6 +459,72 @@ def main(reset: bool = False, if_missing: bool = False) -> None:
                 )
 
     print("Seed complete: 250 diverse synthetic profiles, 5 projects, and 20 roles.")
+
+    setup_mongo_collections()
+    project_contexts_seed = [
+        (
+            "AI-powered healthcare assistant",
+            "Building a human-centered triage and clinical note assistant with transparent explanations.",
+            ["React", "Next.js", "TypeScript", "Python", "PyTorch", "FastAPI", "PostgreSQL"],
+            "Async-first collaboration with weekly demos and strong focus on clinical safety.",
+            ["Deliver interactive prototype", "Evaluate NLP summarization accuracy"],
+        ),
+        (
+            "Urban mobility analytics",
+            "Analyzing public transit reliability and commuter bottlenecks using open city datasets.",
+            ["Python", "PostgreSQL", "Pandas", "Scikit-learn", "Vue", "Docker"],
+            "Data-driven research team with reproducible notebooks and clear visualizations.",
+            ["Publish transit delay dashboard", "Benchmark route prediction models"],
+        ),
+        (
+            "Campus collaboration platform",
+            "Connecting student researchers and builders across departments for interdisciplinary work.",
+            ["Node.js", "React", "MongoDB", "FastAPI", "Redis", "Figma"],
+            "Product-focused sprint cycles, peer code reviews, and user testing.",
+            ["Launch campus beta", "Integrate real-time project messaging"],
+        ),
+        (
+            "Climate resilience explorer",
+            "Satellite imagery analysis for flood impact mapping and local resilience planning.",
+            ["PyTorch", "Computer Vision", "Pandas", "Statistics", "Figma"],
+            "Interdisciplinary science and design team working toward competition submission.",
+            ["Train flood segmentation baseline", "Design interactive story map"],
+        ),
+        (
+            "Secure study network",
+            "Privacy-preserving peer study group platform with end-to-end threat modeling.",
+            ["Cybersecurity", "Docker", "Kubernetes", "AWS", "React", "TypeScript"],
+            "Security-first engineering culture with automated checks and architecture reviews.",
+            ["Complete threat model", "Deploy hardened container stack"],
+        ),
+    ]
+    with pg_conn() as conn:
+        with conn.cursor() as cur:
+            for pname, desc, techs, culture, goals in project_contexts_seed:
+                cur.execute(
+                    "SELECT project_id, owner_id FROM projects WHERE name = %s LIMIT 1",
+                    (pname,),
+                )
+                row = cur.fetchone()
+                if row:
+                    ctx_text = f"{pname}. {desc} Technologies: {', '.join(techs)}. Culture: {culture}"
+                    ctx_vec = embed(ctx_text)[0].tolist()
+                    contexts.update_one(
+                        {"project_id": row["project_id"]},
+                        {
+                            "$set": {
+                                "project_id": row["project_id"],
+                                "owner_id": row["owner_id"],
+                                "description": desc,
+                                "required_technologies": techs,
+                                "tech_stack_notes": f"Primary stack: {', '.join(techs[:4])}",
+                                "project_goals": goals,
+                                "team_culture": culture,
+                                "context_embedding": ctx_vec,
+                            }
+                        },
+                        upsert=True,
+                    )
 
 
 if __name__ == "__main__":

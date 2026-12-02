@@ -462,78 +462,29 @@ application, then increments `slots_filled`. PostgreSQL executes those steps
 in the caller's transaction. The row lock prevents concurrent requests from
 consuming the same final slot.
 
-## Database CLI demonstration (PostgreSQL and MongoDB)
+## Important Database Queries (PostgreSQL & MongoDB)
 
-The commands below use the interactive clients installed **inside the database
-containers**. No separate Windows installation of `psql` or `mongosh` is
-required. First start the stack as described above.
+Use these curated, optimal queries for **record book screenshots** and system verification. They cover the full polyglot architecture: relational integrity, concurrency locking, triggers, views, query plans, document validation, weighted text search, TTL collections, and aggregation pipelines.
 
-### Connect to PostgreSQL interactively
+### PostgreSQL (`psql`)
 
-In PowerShell, from the project directory:
+Connect to the PostgreSQL container:
 
 ```powershell
 docker compose exec postgres psql -U skillsync -d skillsync
 ```
 
-You are now at the `psql` prompt. These commands are entered **inside psql**:
+Set clean output formatting once inside `psql`:
 
-```text
-\conninfo
+```sql
 \pset pager off
+```
+
+#### 1. Schema, Tables & Foreign-Key Integrity
+
+```sql
 \dt
-\d+ users
-\d+ projects
-\d+ project_roles
-\d+ applications
-\dv+
-\dm+
-\df close_full_role
-\df apply_to_role
-```
 
-`\dt` lists tables, `\d+ table_name` describes a table and its constraints,
-`\dv+` lists views, `\dm+` lists materialized views, and `\df` lists functions.
-Run SQL statements ending in semicolons. Exit with `\q`.
-
-### Inspect actual relational records and joins
-
-Run these at the `psql` prompt:
-
-```sql
-SELECT user_id, full_name, email, availability_hours, experience_years
-FROM users ORDER BY user_id LIMIT 5;
-
-SELECT project_id, owner_id, name, project_type, status
-FROM projects ORDER BY project_id;
-
-SELECT role_id, project_id, title, role_type,
-       slots_filled, slots_total, status
-FROM project_roles ORDER BY role_id;
-
-SELECT r.title AS role, p.name AS project,
-       s.canonical_name AS required_skill, rs.importance
-FROM project_roles r
-JOIN projects p ON p.project_id = r.project_id
-JOIN role_skills rs ON rs.role_id = r.role_id
-JOIN skills s ON s.skill_id = rs.skill_id
-ORDER BY r.role_id, rs.importance DESC;
-```
-
-Show actual user-to-skill assignments:
-
-```sql
-SELECT u.full_name, s.canonical_name, us.proficiency, us.years_used
-FROM user_skills us
-JOIN users u ON u.user_id = us.user_id
-JOIN skills s ON s.skill_id = us.skill_id
-ORDER BY u.user_id, s.canonical_name
-LIMIT 20;
-```
-
-To show the foreign-key relationships PostgreSQL has registered:
-
-```sql
 SELECT tc.table_name, kcu.column_name,
        ccu.table_name AS references_table,
        ccu.column_name AS references_column
@@ -549,176 +500,198 @@ WHERE tc.constraint_type = 'FOREIGN KEY'
 ORDER BY tc.table_name, kcu.column_name;
 ```
 
-### Show the live view
+#### 2. Open Roles with Aggregated Required Skills (Uses Partial Index `idx_roles_open`)
 
-At `psql`:
+```sql
+SELECT r.role_id, r.title, r.role_type,
+       r.slots_filled || '/' || r.slots_total AS slots,
+       p.name AS project_name,
+       COALESCE(array_agg(DISTINCT s.canonical_name) FILTER (WHERE s.skill_id IS NOT NULL), ARRAY[]::text[]) AS skills
+FROM project_roles r
+JOIN projects p ON p.project_id = r.project_id
+LEFT JOIN role_skills rs ON rs.role_id = r.role_id
+LEFT JOIN skills s ON s.skill_id = rs.skill_id
+WHERE r.status = 'open' AND p.status = 'open'
+GROUP BY r.role_id, p.project_id
+ORDER BY r.role_id
+LIMIT 10;
+```
+
+#### 3. Structured Candidate Eligibility Filter (Anti-Join + `idx_users_visible`)
+
+```sql
+SELECT u.user_id, u.full_name, u.availability_hours, u.experience_years,
+       COALESCE(array_agg(s.canonical_name) FILTER (WHERE s.skill_id IS NOT NULL), ARRAY[]::text[]) AS skills
+FROM users u
+LEFT JOIN user_skills us ON us.user_id = u.user_id
+LEFT JOIN skills s ON s.skill_id = us.skill_id
+WHERE u.profile_visible = TRUE
+  AND u.availability_hours >= 5
+  AND u.experience_years >= 1.0
+  AND NOT EXISTS (
+      SELECT 1 FROM applications a
+      WHERE a.user_id = u.user_id AND a.role_id = 1 AND a.status IN ('pending', 'accepted')
+  )
+GROUP BY u.user_id
+ORDER BY u.experience_years DESC
+LIMIT 10;
+```
+
+#### 4. Live View & Materialized View Analytics
 
 ```sql
 SELECT project_id, name, total_applications, accepted, pending, rejected
 FROM project_application_summary
 ORDER BY total_applications DESC, project_id;
 
-SELECT pg_get_viewdef('project_application_summary'::regclass, true);
+REFRESH MATERIALIZED VIEW project_monthly_application_stats;
+SELECT * FROM project_monthly_application_stats ORDER BY month_start DESC;
 ```
 
-To show a working view in the web interface, submit an application through the
-app and refresh **Insights**. The regular view reflects the new base-table data
-when queried.
-
-### Show the trigger safely (rollback the test)
-
-First inspect the trigger and its function:
+#### 5. Skill Demand Across Open Roles (Platform Insights)
 
 ```sql
-SELECT tgname, pg_get_triggerdef(oid)
-FROM pg_trigger
-WHERE tgrelid = 'public.project_roles'::regclass
-  AND NOT tgisinternal;
-
-SELECT pg_get_functiondef('close_full_role()'::regprocedure);
+SELECT s.canonical_name AS skill, s.category, COUNT(*)::int AS open_role_demand
+FROM role_skills rs
+JOIN skills s ON s.skill_id = rs.skill_id
+JOIN project_roles r ON r.role_id = rs.role_id
+WHERE r.status = 'open'
+GROUP BY s.skill_id
+ORDER BY open_role_demand DESC, s.canonical_name
+LIMIT 10;
 ```
 
-Now demonstrate it in a transaction. The update fills one currently open role;
-the trigger changes the status to `closed`. The final `ROLLBACK` ensures the
-demo does not alter saved data:
-
-```sql
-BEGIN;
-
-UPDATE project_roles
-SET slots_filled = slots_total
-WHERE role_id = (
-    SELECT role_id
-    FROM project_roles
-    WHERE status = 'open' AND slots_filled < slots_total
-    ORDER BY role_id
-    LIMIT 1
-)
-RETURNING role_id, title, slots_filled, slots_total, status;
-
-ROLLBACK;
-```
-
-Explain that `NEW` is the row being inserted/updated, and the `BEFORE` trigger
-edits it before PostgreSQL saves it. `RETURNING` displays the trigger-modified
-row. The trigger does not increment capacity; the application function does.
-
-### Show the application function and concurrency protection
-
-Inspect the function:
+#### 6. Row-Level Locking Function (`apply_to_role`) & Auto-Close Trigger (`trg_close_full_role`)
 
 ```sql
 SELECT pg_get_functiondef('apply_to_role(bigint,bigint)'::regprocedure);
+SELECT pg_get_functiondef('close_full_role()'::regprocedure);
+
+-- Safe rollback demonstration of the BEFORE UPDATE trigger closing a full role:
+BEGIN;
+UPDATE project_roles
+SET slots_filled = slots_total
+WHERE role_id = (
+    SELECT role_id FROM project_roles
+    WHERE status = 'open' AND slots_filled < slots_total
+    ORDER BY role_id LIMIT 1
+)
+RETURNING role_id, title, slots_filled, slots_total, status;
+ROLLBACK;
 ```
 
-The most realistic demo is to apply to a role from the UI, then inspect the
-rows in `applications` and `project_roles`:
+#### 7. Query Execution Plan & Buffer Activity (`EXPLAIN ANALYZE`)
 
 ```sql
-SELECT a.application_id, u.email, r.title, a.status, a.applied_at
-FROM applications a
-JOIN users u ON u.user_id = a.user_id
-JOIN project_roles r ON r.role_id = a.role_id
-ORDER BY a.applied_at DESC
-LIMIT 10;
-
-SELECT role_id, title, slots_filled, slots_total, status
-FROM project_roles ORDER BY role_id;
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT u.user_id, u.full_name, u.experience_years
+FROM users u
+WHERE u.profile_visible = TRUE AND u.availability_hours >= 10
+ORDER BY u.experience_years DESC
+LIMIT 20;
 ```
 
-The API calls `apply_to_role()` inside a PostgreSQL transaction. To demonstrate
-concurrent attempts with the included script, run this from PowerShell:
+---
 
-```powershell
-docker compose exec api python scripts/concurrency_demo.py
-```
+### MongoDB (`mongosh`)
 
-By default, the script tests role ID 1 with user IDs 100–105. For a controlled
-presentation, choose a role with one slot remaining and suitable test user
-IDs. You can override the role ID for that container command, for example:
-
-```powershell
-docker compose exec -e ROLE_ID=12 api python scripts/concurrency_demo.py
-```
-
-The script's user IDs are fixed in the script and may already have applications,
-so use the seeded demo database and inspect the output. The safety property is that
-the function's `FOR UPDATE` lock prevents successful applications from
-exceeding capacity. Do not use a production database for this experiment.
-
-### Show MongoDB interactively
-
-Open a second PowerShell terminal:
+Connect to the MongoDB container:
 
 ```powershell
 docker compose exec mongo mongosh skillsync
 ```
 
-At the `mongosh` prompt:
+#### 1. Collections, Document Counts & Index Overview (Unique, Text, Compound, TTL)
 
 ```javascript
-db.getName()
 show collections
-db.user_portfolios.countDocuments({})
-db.project_context.countDocuments({})
+
 db.user_portfolios.getIndexes()
+db.notifications.getIndexes()
+db.profile_audit_log.getIndexes()
 ```
 
-Inspect a profile without dumping its large embedding vector:
+#### 2. JSON Schema Validation Rules (`$jsonSchema`)
+
+```javascript
+db.getCollectionInfos({ name: { $in: ["user_portfolios", "project_context"] } })
+  .map(c => ({ name: c.name, validator: c.options.validator }))
+```
+
+#### 3. Profile Document & 384-D Vector Embedding Verification
 
 ```javascript
 db.user_portfolios.findOne(
-  {},
-  { _id: 0, embedding: 0 }
-)
-```
-
-Show a document's embedding dimension:
-
-```javascript
-const profile = db.user_portfolios.findOne(
   { embedding: { $exists: true } },
-  { user_id: 1, embedding: 1 }
-);
-printjson({ user_id: profile.user_id, dimensions: profile.embedding.length });
-```
-
-Join the concept across databases manually: get a `user_id` from PostgreSQL,
-then query MongoDB with the same numeric value:
-
-```javascript
-db.user_portfolios.findOne(
-  { user_id: 1 },
-  { _id: 0, embedding: 0 }
+  { _id: 0, user_id: 1, skills_text: 1, bio: 1, embedding_dims: { $size: "$embedding" } }
 )
 ```
 
-Replace `1` with an ID returned from the PostgreSQL `users` query. The matching
-IDs are an application-level relationship, not a MongoDB foreign key. Exit
-`mongosh` with `exit`.
+#### 4. Activated `project_context` Document Inspection
 
-### Materialized view and existing volumes
-
-Check whether the optional monthly materialized view exists:
-
-```sql
-SELECT to_regclass('public.project_monthly_application_stats');
+```javascript
+db.project_context.findOne(
+  {},
+  { _id: 0, project_id: 1, required_technologies: 1, team_culture: 1, context_dims: { $size: "$context_embedding" } }
+)
 ```
 
-If it returns the view name, it can be refreshed and queried:
+#### 5. Weighted Full-Text Search (`$text` + `textScore`)
 
-```sql
-REFRESH MATERIALIZED VIEW project_monthly_application_stats;
-
-SELECT *
-FROM project_monthly_application_stats
-ORDER BY month_start DESC;
+```javascript
+db.user_portfolios.find(
+  { $text: { $search: "Python FastAPI" } },
+  { _id: 0, user_id: 1, skills_text: 1, text_score: { $meta: "textScore" } }
+).sort({ text_score: { $meta: "textScore" } }).limit(5)
 ```
 
-If it returns `NULL`, the current PostgreSQL volume was initialized without
-that view. The initialization SQL is not automatically reapplied to an
-existing Docker volume; apply a migration or create the view explicitly rather
-than deleting data just to rerun initialization.
+#### 6. Aggregation Pipeline — Top Skill Supply Distribution (`$unwind` + `$group`)
+
+```javascript
+db.user_portfolios.aggregate([
+  { $unwind: "$skills_text" },
+  { $group: { _id: { $toLower: "$skills_text" }, candidate_count: { $sum: 1 } } },
+  { $sort: { candidate_count: -1, _id: 1 } },
+  { $limit: 10 },
+  { $project: { _id: 0, skill: "$_id", candidate_count: 1 } }
+])
+```
+
+#### 7. Aggregation Pipeline — Profile Completeness Buckets (`$bucket`) & Embedding Coverage
+
+```javascript
+db.user_portfolios.aggregate([
+  {
+    $project: {
+      score: {
+        $multiply: [25, {
+          $add: [
+            { $cond: [{ $gt: [{ $strLenCP: { $ifNull: ["$bio", ""] } }, 0] }, 1, 0] },
+            { $cond: [{ $gt: [{ $strLenCP: { $ifNull: ["$resume_text", ""] } }, 0] }, 1, 0] },
+            { $cond: [{ $gt: [{ $size: { $ifNull: ["$skills_text", []] } }, 0] }, 1, 0] },
+            { $cond: [{ $gt: [{ $size: { $ifNull: ["$projects", []] } }, 0] }, 1, 0] }
+          ]
+        }]
+      }
+    }
+  },
+  { $bucket: { groupBy: "$score", boundaries: [0, 25, 50, 75, 100, 101], default: "other", output: { profiles: { $sum: 1 } } } }
+])
+```
+
+#### 8. Platform Addon Collections Snapshot (`notifications`, `messages`, `endorsements`, `role_assessments`, `profile_audit_log`)
+
+```javascript
+printjson({
+  user_portfolios: db.user_portfolios.countDocuments({}),
+  project_context: db.project_context.countDocuments({}),
+  notifications: db.notifications.countDocuments({}),
+  messages: db.messages.countDocuments({}),
+  endorsements: db.endorsements.countDocuments({}),
+  role_assessments: db.role_assessments.countDocuments({}),
+  profile_audit_log: db.profile_audit_log.countDocuments({})
+})
+```
 
 ## 5. Demo workflow
 

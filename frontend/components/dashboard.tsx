@@ -22,7 +22,15 @@ type Role = {
   project_id: number;
   project_name: string;
   project_type: string;
+  owner_id?: number;
   skills: string[];
+  search_score?: number;
+};
+
+type RecommendedRole = Role & {
+  match_score: number;
+  matched_skills: string[];
+  missing_skills: string[];
 };
 
 type Profile = {
@@ -45,15 +53,23 @@ type Application = {
   role_type: string;
   project_id: number;
   project_name: string;
+  assessment?: {
+    score: number;
+    total: number;
+    percentage: number;
+    passed: boolean;
+  } | null;
 };
 
 type Candidate = {
+  user_id?: number;
   name: string;
   skills: string[];
   final_score: number;
   skill_overlap: number;
   experience_years: number;
   availability_hours: number;
+  endorsement_count?: number;
 };
 
 type RoleDraft = {
@@ -75,7 +91,158 @@ type Analytics = {
   rejected: number;
 };
 
-type Section = "overview" | "discover" | "profile" | "applications" | "insights";
+type PlatformInsights = {
+  skill_supply: { skill: string; count: number }[];
+  skill_demand_gap: { skill: string; demand: number; supply: number }[];
+  profile_completeness: { score_bucket: number | string; count: number }[];
+  embedding_coverage: { total_profiles: number; with_embedding: number; coverage_pct: number };
+  application_funnel: {
+    total_applications: number;
+    pending: number;
+    accepted: number;
+    rejected: number;
+    withdrawn: number;
+  };
+};
+
+type NotificationItem = {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  read: boolean;
+  created_at: string;
+};
+
+type OwnedRole = Role & {
+  status: string;
+  total_applications: number;
+  pending_applications: number;
+  accepted_applications: number;
+};
+
+type RoleApplicant = {
+  application_id: number;
+  status: string;
+  applied_at: string;
+  user_id: number;
+  full_name: string;
+  experience_years: number;
+  availability_hours: number;
+  skills: string[];
+  bio: string;
+  endorsement_count: number;
+  assessment?: {
+    score: number;
+    total: number;
+    percentage: number;
+    passed: boolean;
+  } | null;
+};
+
+type AssessmentQuestion = {
+  index: number;
+  topic: string;
+  question: string;
+  options: string[];
+};
+
+type ActiveAssessment = {
+  role: Role;
+  questions: AssessmentQuestion[];
+  answers: number[];
+};
+
+type MyProject = {
+  project_id: number;
+  name: string;
+  project_type: string;
+  status: string;
+  owner_id: number;
+  is_owner: boolean;
+};
+
+type TeamDetails = {
+  project: {
+    project_id: number;
+    name: string;
+    project_type: string;
+    status: string;
+    owner_id: number;
+    owner_name: string;
+  };
+  context: {
+    description?: string;
+    required_technologies?: string[];
+    tech_stack_notes?: string;
+    team_culture?: string;
+  } | null;
+  members: {
+    user_id: number;
+    full_name: string;
+    experience_years: number;
+    availability_hours: number;
+    role_title: string;
+    role_type: string;
+    skills: string[];
+  }[];
+  skill_coverage: Record<string, number>;
+  milestones: {
+    milestone_id: number;
+    title: string;
+    due_at: string;
+    completed: boolean;
+  }[];
+  is_owner: boolean;
+};
+
+type MessageThread = {
+  thread_id: string;
+  other_user_id: number;
+  other_user_name: string;
+  last_body: string;
+  last_at: string;
+  role_id: number | null;
+  unread_count: number;
+};
+
+type MessageItem = {
+  id: string;
+  thread_id: string;
+  sender_id: number;
+  sender_name: string;
+  recipient_id: number;
+  body: string;
+  created_at: string;
+};
+
+type AuditEntry = {
+  id: string;
+  action: string;
+  changed_fields: string[];
+  timestamp: string;
+};
+
+type ProfileSearchHit = {
+  user_id: number;
+  full_name: string;
+  availability_hours: number;
+  experience_years: number;
+  bio: string;
+  skills: string[];
+  text_score: number;
+};
+
+type Section =
+  | "overview"
+  | "discover"
+  | "my-roles"
+  | "teams"
+  | "messages"
+  | "profile"
+  | "applications"
+  | "insights";
+
 type ProfileDraft = Omit<Profile, "user"> & { full_name: string };
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -116,6 +283,9 @@ function titleCase(value: string) {
 const navigation: { id: Section; label: string; symbol: string }[] = [
   { id: "overview", label: "Overview", symbol: "⌂" },
   { id: "discover", label: "Explore roles", symbol: "⌕" },
+  { id: "my-roles", label: "My roles", symbol: "★" },
+  { id: "teams", label: "Teams", symbol: "◈" },
+  { id: "messages", label: "Messages", symbol: "✉" },
   { id: "profile", label: "My profile", symbol: "◉" },
   { id: "applications", label: "Applications", symbol: "▤" },
   { id: "insights", label: "Insights", symbol: "▥" },
@@ -132,10 +302,53 @@ export function Dashboard() {
   const [profile, setProfile] = useState<ProfileDraft | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
   const [roleCatalog, setRoleCatalog] = useState<Role[]>([]);
+  const [recommendations, setRecommendations] = useState<RecommendedRole[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
   const [analytics, setAnalytics] = useState<Analytics[]>([]);
+  const [platformInsights, setPlatformInsights] = useState<PlatformInsights | null>(null);
+
+  const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [unreadMsgs, setUnreadMsgs] = useState(0);
+  const [showNotifs, setShowNotifs] = useState(false);
+
+  const [ownedRoles, setOwnedRoles] = useState<OwnedRole[]>([]);
+  const [selectedOwnedRole, setSelectedOwnedRole] = useState<OwnedRole | null>(null);
+  const [roleApplicants, setRoleApplicants] = useState<RoleApplicant[]>([]);
+  const [showContextForm, setShowContextForm] = useState<number | null>(null);
+
+  const [myProjects, setMyProjects] = useState<MyProject[]>([]);
+  const [selectedTeam, setSelectedTeam] = useState<TeamDetails | null>(null);
+  const [endorseTarget, setEndorseTarget] = useState<{ user_id: number; full_name: string } | null>(null);
+
+  const [threads, setThreads] = useState<MessageThread[]>([]);
+  const [activeThread, setActiveThread] = useState<MessageThread | null>(null);
+  const [threadMessages, setThreadMessages] = useState<MessageItem[]>([]);
+  const [messageDraft, setMessageDraft] = useState("");
+  const [composeRecipient, setComposeRecipient] = useState<{
+    user_id: number;
+    name: string;
+    role_id?: number;
+  } | null>(null);
+
+  const [auditHistory, setAuditHistory] = useState<AuditEntry[]>([]);
+  const [peopleQuery, setPeopleQuery] = useState("");
+  const [peopleHits, setPeopleHits] = useState<ProfileSearchHit[]>([]);
+  const [peopleSuggestions, setPeopleSuggestions] = useState<ProfileSearchHit[]>([]);
+  const [showPeopleSuggestions, setShowPeopleSuggestions] = useState(false);
+  const [peopleSearched, setPeopleSearched] = useState(false);
+  const [searchingPeople, setSearchingPeople] = useState(false);
+  const [discoverTab, setDiscoverTab] = useState<"roles" | "people">("roles");
+  const [roleOwnerFilter, setRoleOwnerFilter] = useState<"all" | "others" | "mine">("all");
+
   const [section, setSection] = useState<Section>("overview");
   const [query, setQuery] = useState("");
+  const [searchActive, setSearchActive] = useState(false);
+  const [semanticSuggestions, setSemanticSuggestions] = useState<Role[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeAssessment, setActiveAssessment] = useState<ActiveAssessment | null>(null);
+  const [modalError, setModalError] = useState("");
+  const [submittingApplication, setSubmittingApplication] = useState(false);
   const [activeRole, setActiveRole] = useState<number | null>(null);
   const [matches, setMatches] = useState<Candidate[]>([]);
   const [busyRole, setBusyRole] = useState<number | null>(null);
@@ -148,14 +361,38 @@ export function Dashboard() {
   const [loading, setLoading] = useState(true);
 
   const loadData = useCallback(async () => {
-    const [currentUser, currentProfile, currentRoles, currentApplications, currentAnalytics] =
-      await Promise.all([
-        api<User>("/api/auth/me"),
-        api<Profile>("/api/profiles/me"),
-        api<Role[]>("/api/roles"),
-        api<Application[]>("/api/applications"),
-        api<Analytics[]>("/api/analytics/project-summary"),
-      ]);
+    const [
+      currentUser,
+      currentProfile,
+      currentRoles,
+      currentApplications,
+      currentAnalytics,
+      currentRecs,
+      currentInsights,
+      currentCounts,
+      currentNotifs,
+      currentOwnedRoles,
+      currentProjects,
+      currentThreads,
+      currentHistory,
+    ] = await Promise.all([
+      api<User>("/api/auth/me"),
+      api<Profile>("/api/profiles/me"),
+      api<Role[]>("/api/roles"),
+      api<Application[]>("/api/applications"),
+      api<Analytics[]>("/api/analytics/project-summary"),
+      api<RecommendedRole[]>("/api/recommendations/roles?top_k=4").catch(() => []),
+      api<PlatformInsights>("/api/analytics/platform-insights").catch(() => null),
+      api<{ unread_notifications: number; unread_messages: number }>("/api/notifications/unread-count").catch(() => ({
+        unread_notifications: 0,
+        unread_messages: 0,
+      })),
+      api<NotificationItem[]>("/api/notifications").catch(() => []),
+      api<OwnedRole[]>("/api/roles/mine").catch(() => []),
+      api<MyProject[]>("/api/projects/mine").catch(() => []),
+      api<MessageThread[]>("/api/messages/threads").catch(() => []),
+      api<AuditEntry[]>("/api/profiles/me/history").catch(() => []),
+    ]);
 
     return {
       user: currentUser,
@@ -172,6 +409,15 @@ export function Dashboard() {
       roles: currentRoles,
       applications: currentApplications,
       analytics: currentAnalytics,
+      recommendations: currentRecs,
+      platformInsights: currentInsights,
+      unreadNotifs: currentCounts.unread_notifications,
+      unreadMsgs: currentCounts.unread_messages,
+      notifs: currentNotifs,
+      ownedRoles: currentOwnedRoles,
+      myProjects: currentProjects,
+      threads: currentThreads,
+      auditHistory: currentHistory,
     };
   }, []);
 
@@ -182,6 +428,15 @@ export function Dashboard() {
     setRoleCatalog(data.roles);
     setApplications(data.applications);
     setAnalytics(data.analytics);
+    setRecommendations(data.recommendations);
+    setPlatformInsights(data.platformInsights);
+    setUnreadNotifs(data.unreadNotifs);
+    setUnreadMsgs(data.unreadMsgs);
+    setNotifs(data.notifs);
+    setOwnedRoles(data.ownedRoles);
+    setMyProjects(data.myProjects);
+    setThreads(data.threads);
+    setAuditHistory(data.auditHistory);
   }, []);
 
   useEffect(() => {
@@ -216,6 +471,26 @@ export function Dashboard() {
     return () => window.clearTimeout(timeout);
   }, [notice]);
 
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await api<Role[]>(`/api/roles?search=${encodeURIComponent(trimmed)}`);
+        if (!cancelled) {
+          setSemanticSuggestions(hits.slice(0, 5));
+        }
+      } catch {
+        if (!cancelled) setSemanticSuggestions([]);
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
   const profileCompletion = useMemo(() => {
     if (!profile) return 0;
     const completed = [
@@ -228,41 +503,87 @@ export function Dashboard() {
     return Math.round((completed / 5) * 100);
   }, [profile]);
 
-  const filteredRoles = useMemo(() => {
-    const searchTerm = query.trim().toLowerCase();
-    if (!searchTerm) return roles;
-    return roles.filter((role) =>
-      `${role.title} ${role.project_name} ${role.role_type} ${role.project_type} ${role.skills.join(" ")}`
-        .toLowerCase()
-        .includes(searchTerm),
-    );
-  }, [query, roles]);
+  useEffect(() => {
+    const trimmed = peopleQuery.trim();
+    if (trimmed.length < 2) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await api<ProfileSearchHit[]>(
+          `/api/search/profiles?q=${encodeURIComponent(trimmed)}`,
+        );
+        if (!cancelled) {
+          setPeopleSuggestions(hits.slice(0, 5));
+        }
+      } catch {
+        if (!cancelled) setPeopleSuggestions([]);
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [peopleQuery]);
 
-  const roleSuggestions = useMemo(
-    () =>
-      [...new Set(
-        roleCatalog.flatMap((role) => [
-          role.title,
-          role.project_name,
-          role.role_type,
-          role.project_type,
-          ...role.skills,
-        ]),
-      )].filter(Boolean),
-    [roleCatalog],
+  const userSkillsLower = useMemo(
+    () => new Set((profile?.skills ?? []).map((s) => s.toLowerCase())),
+    [profile?.skills],
   );
+
+  const screenedRoles = useMemo(() => {
+    if (!user) return roles;
+    if (roleOwnerFilter === "mine") {
+      return roles.filter((r) => r.owner_id === user.user_id);
+    }
+    if (roleOwnerFilter === "others") {
+      return roles.filter((r) => r.owner_id !== user.user_id);
+    }
+    return roles;
+  }, [roles, roleOwnerFilter, user]);
 
   async function searchRoles(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    setShowSuggestions(false);
     setSearchingRoles(true);
     try {
-      const search = query.trim() ? `?search=${encodeURIComponent(query.trim())}` : "";
-      setRoles(await api<Role[]>(`/api/roles${search}`));
+      const trimmed = query.trim();
+      const search = trimmed ? `?search=${encodeURIComponent(trimmed)}` : "";
+      const results = await api<Role[]>(`/api/roles${search}`);
+      results.sort((a, b) => (b.search_score ?? 0) - (a.search_score ?? 0));
+      setRoles(results);
+      setSearchActive(Boolean(trimmed));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Role search failed.");
     } finally {
       setSearchingRoles(false);
+    }
+  }
+
+  async function clearRoleSearch() {
+    setQuery("");
+    setSearchActive(false);
+    setSemanticSuggestions([]);
+    setShowSuggestions(false);
+    setRoles(roleCatalog);
+  }
+
+  async function searchPeople(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!peopleQuery.trim()) return;
+    setError("");
+    setShowPeopleSuggestions(false);
+    setSearchingPeople(true);
+    try {
+      const hits = await api<ProfileSearchHit[]>(
+        `/api/search/profiles?q=${encodeURIComponent(peopleQuery.trim())}`,
+      );
+      setPeopleHits(hits);
+      setPeopleSearched(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "People search failed.");
+    } finally {
+      setSearchingPeople(false);
     }
   }
 
@@ -299,15 +620,52 @@ export function Dashboard() {
 
   async function applyToRole(role: Role) {
     setError("");
+    setModalError("");
     try {
-      await api("/api/applications", {
-        method: "POST",
-        body: JSON.stringify({ role_id: role.role_id }),
+      const data = await api<{ role_id: number; title: string; questions: AssessmentQuestion[] }>(
+        `/api/roles/${role.role_id}/assessment`,
+      );
+      setActiveAssessment({
+        role,
+        questions: data.questions,
+        answers: data.questions.map(() => -1),
       });
-      setNotice(`Your application for ${role.title} has been submitted.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load role knowledge check.");
+    }
+  }
+
+  async function submitApplicationWithAssessment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeAssessment) return;
+    if (activeAssessment.answers.some((a) => a < 0)) {
+      setModalError("Please select an answer for all 3 evaluation questions before submitting.");
+      return;
+    }
+    setSubmittingApplication(true);
+    setModalError("");
+    setError("");
+    try {
+      const res = await api<{
+        status: string;
+        assessment?: { score: number; total: number; percentage: number } | null;
+      }>("/api/applications", {
+        method: "POST",
+        body: JSON.stringify({
+          role_id: activeAssessment.role.role_id,
+          assessment_answers: activeAssessment.answers,
+        }),
+      });
+      const scoreText = res.assessment
+        ? ` Knowledge check: ${res.assessment.score}/${res.assessment.total} (${res.assessment.percentage}%).`
+        : "";
+      setNotice(`Application for ${activeAssessment.role.title} submitted.${scoreText}`);
+      setActiveAssessment(null);
       updateWorkspace(await loadData());
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Your application could not be submitted.");
+      setModalError(cause instanceof Error ? cause.message : "Your application could not be submitted.");
+    } finally {
+      setSubmittingApplication(false);
     }
   }
 
@@ -363,6 +721,167 @@ export function Dashboard() {
     }
   }
 
+  async function markAllNotifsRead() {
+    await api("/api/notifications/read-all", { method: "PUT" });
+    setNotifs((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUnreadNotifs(0);
+  }
+
+  async function openApplicants(role: OwnedRole) {
+    setSelectedOwnedRole(role);
+    setError("");
+    try {
+      const list = await api<RoleApplicant[]>(`/api/roles/${role.role_id}/applications`);
+      setRoleApplicants(list);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load applicants.");
+    }
+  }
+
+  async function handleApplicationDecision(applicationId: number, status: "accepted" | "rejected") {
+    setError("");
+    try {
+      await api(`/api/applications/${applicationId}/status`, {
+        method: "PUT",
+        body: JSON.stringify({ status }),
+      });
+      setNotice(`Application ${status}.`);
+      if (selectedOwnedRole) {
+        await openApplicants(selectedOwnedRole);
+      }
+      updateWorkspace(await loadData());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update application status.");
+    }
+  }
+
+  async function saveProjectContext(event: FormEvent<HTMLFormElement>, projectId: number) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      project_id: projectId,
+      description: String(form.get("description") ?? "").trim(),
+      team_culture: String(form.get("team_culture") ?? "").trim(),
+      tech_stack_notes: String(form.get("tech_stack_notes") ?? "").trim(),
+      required_technologies: String(form.get("required_technologies") ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+    try {
+      await api(`/api/projects/${projectId}/context`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setShowContextForm(null);
+      setNotice("Project context saved to MongoDB.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Failed to save project context.");
+    }
+  }
+
+  async function openTeam(projectId: number) {
+    setError("");
+    try {
+      const team = await api<TeamDetails>(`/api/projects/${projectId}/team`);
+      setSelectedTeam(team);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load team workspace.");
+    }
+  }
+
+  async function addMilestone(event: FormEvent<HTMLFormElement>, projectId: number) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const title = String(form.get("title") ?? "").trim();
+    const dueDate = String(form.get("due_at") ?? "");
+    try {
+      await api(`/api/projects/${projectId}/milestones`, {
+        method: "POST",
+        body: JSON.stringify({ title, due_at: new Date(dueDate).toISOString() }),
+      });
+      event.currentTarget.reset();
+      await openTeam(projectId);
+      setNotice("Milestone added.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not add milestone.");
+    }
+  }
+
+  async function toggleMilestone(milestoneId: number, completed: boolean, projectId: number) {
+    await api(`/api/milestones/${milestoneId}`, {
+      method: "PUT",
+      body: JSON.stringify({ completed: !completed }),
+    });
+    await openTeam(projectId);
+  }
+
+  async function submitEndorsement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!endorseTarget || !selectedTeam) return;
+    const form = new FormData(event.currentTarget);
+    try {
+      await api("/api/endorsements", {
+        method: "POST",
+        body: JSON.stringify({
+          endorsed_id: endorseTarget.user_id,
+          project_id: selectedTeam.project.project_id,
+          skill: String(form.get("skill") ?? "").trim(),
+          comment: String(form.get("comment") ?? "").trim(),
+        }),
+      });
+      setNotice(`Endorsed ${endorseTarget.full_name}!`);
+      setEndorseTarget(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not submit endorsement.");
+    }
+  }
+
+  async function openThread(thread: MessageThread) {
+    setActiveThread(thread);
+    setComposeRecipient(null);
+    const msgs = await api<MessageItem[]>(`/api/messages/thread/${encodeURIComponent(thread.thread_id)}`);
+    setThreadMessages(msgs);
+    setThreads((prev) =>
+      prev.map((t) => (t.thread_id === thread.thread_id ? { ...t, unread_count: 0 } : t)),
+    );
+  }
+
+  function startDirectMessage(recipientId: number, recipientName: string, roleId?: number) {
+    setComposeRecipient({ user_id: recipientId, name: recipientName, role_id: roleId });
+    setActiveThread(null);
+    setThreadMessages([]);
+    setSection("messages");
+  }
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!messageDraft.trim()) return;
+    const recipientId = activeThread?.other_user_id ?? composeRecipient?.user_id;
+    const roleId = activeThread?.role_id ?? composeRecipient?.role_id;
+    if (!recipientId) return;
+
+    try {
+      const sent = await api<MessageItem>("/api/messages", {
+        method: "POST",
+        body: JSON.stringify({
+          recipient_id: recipientId,
+          role_id: roleId ?? null,
+          body: messageDraft.trim(),
+        }),
+      });
+      setMessageDraft("");
+      const updatedThreads = await api<MessageThread[]>("/api/messages/threads");
+      setThreads(updatedThreads);
+      const matchedThread = updatedThreads.find((t) => t.thread_id === sent.thread_id);
+      if (matchedThread) {
+        await openThread(matchedThread);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Failed to send message.");
+    }
+  }
+
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/");
@@ -387,12 +906,15 @@ export function Dashboard() {
   const pageTitles: Record<Section, string> = {
     overview: "Your workspace",
     discover: "Explore opportunities",
+    "my-roles": "Manage your roles",
+    teams: "Project teams",
+    messages: "Direct messages",
     profile: "Your profile",
     applications: "Your applications",
-    insights: "Project insights",
+    insights: "Platform insights",
   };
   const appliedRoleIds = new Set(applications.map((application) => application.role_id));
-  const displayedRoles = section === "overview" ? filteredRoles.slice(0, 4) : filteredRoles;
+  const displayedRoles = section === "overview" ? roleCatalog.slice(0, 4) : screenedRoles;
 
   return (
     <main className="dashboard-shell">
@@ -412,11 +934,17 @@ export function Dashboard() {
               onClick={() => {
                 setSection(item.id);
                 setError("");
+                if (item.id === "my-roles" || item.id === "applications" || item.id === "overview") {
+                  void loadData().then(updateWorkspace).catch(() => {});
+                }
               }}
               type="button"
             >
               <span className="side-symbol" aria-hidden="true">{item.symbol}</span>
               <span>{item.label}</span>
+              {item.id === "messages" && unreadMsgs > 0 && (
+                <span className="nav-badge">{unreadMsgs}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -450,11 +978,68 @@ export function Dashboard() {
             <h1>{pageTitles[section]}</h1>
             <p>A considered space to find your next great collaboration.</p>
           </div>
-          <div className="header-user">
-            <span className="avatar">{initials(user.full_name)}</span>
-            <div className="user-meta">
-              <strong>{user.full_name}</strong>
-              <span>{user.email}</span>
+          <div className="header-actions">
+            <div className="notif-wrapper">
+              <button
+                aria-label="Notifications"
+                className="notif-trigger"
+                onClick={() => {
+                  const next = !showNotifs;
+                  setShowNotifs(next);
+                  if (next) {
+                    void loadData().then(updateWorkspace).catch(() => {});
+                  }
+                }}
+                type="button"
+              >
+                🔔
+                {unreadNotifs > 0 && <span className="notif-dot">{unreadNotifs}</span>}
+              </button>
+              {showNotifs && (
+                <div className="notif-popover">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong style={{ fontSize: 13 }}>Notifications</strong>
+                    {unreadNotifs > 0 && (
+                      <button
+                        className="button quiet small"
+                        onClick={markAllNotifsRead}
+                        type="button"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                  {notifs.length === 0 ? (
+                    <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>No notifications yet.</p>
+                  ) : (
+                    notifs.slice(0, 8).map((n) => (
+                      <div className={`notif-item ${n.read ? "" : "unread"}`} key={n.id}>
+                        <strong>{n.title}</strong>
+                        <p style={{ margin: "3px 0 0", color: "#5d6b64" }}>{n.body}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="header-user">
+              <span
+                className="avatar"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: 0,
+                  lineHeight: 1,
+                  flexShrink: 0
+                }}
+              >
+                {initials(user.full_name)}
+              </span>
+              <div className="user-meta">
+                <strong>{user.full_name}</strong>
+                <span>{user.email}</span>
+              </div>
             </div>
           </div>
         </header>
@@ -469,7 +1054,7 @@ export function Dashboard() {
                 <h2>Make your next idea a team effort, {user.full_name.split(" ")[0]}.</h2>
                 <p>
                   A thoughtful profile helps people see what you bring. Explore
-                  open roles and find collaborators whose skills complement yours.
+                  recommended roles tailored to your semantic profile and skills.
                 </p>
               </div>
               <button className="button" onClick={() => setSection("discover")} type="button">
@@ -491,9 +1076,55 @@ export function Dashboard() {
               <div className="metric-card">
                 <span className="metric-label">Profile strength</span>
                 <strong className="metric-value">{profileCompletion}%</strong>
-                <span className="metric-note">Add detail to make a better first impression</span>
+                <span className="metric-note">Add detail to improve recommendations</span>
               </div>
             </div>
+
+            {recommendations.length > 0 && (
+              <>
+                <div className="section-heading">
+                  <div>
+                    <h2>Recommended for you</h2>
+                    <p>Proactive matches ranked by your profile embedding and skill fit.</p>
+                  </div>
+                </div>
+                <div className="role-grid">
+                  {recommendations.map((rec) => {
+                    const alreadyApplied = appliedRoleIds.has(rec.role_id);
+                    return (
+                      <article className="role-card" key={`rec-${rec.role_id}`}>
+                        <div className="role-card-top">
+                          <div>
+                            <h3>{rec.title}</h3>
+                            <p>{rec.project_name}</p>
+                          </div>
+                          <span className="score-badge">{Math.round(rec.match_score * 100)}% fit</span>
+                        </div>
+                        <div className="skill-list">
+                          {rec.matched_skills.map((s) => (
+                            <span className="skill-chip matched" key={`m-${s}`}>✓ {s}</span>
+                          ))}
+                          {rec.missing_skills.slice(0, 3).map((s) => (
+                            <span className="skill-chip missing" key={`miss-${s}`}>+ {s}</span>
+                          ))}
+                        </div>
+                        <div className="role-card-footer">
+                          <span>{titleCase(rec.project_type)}</span>
+                          <button
+                            className={`button small ${alreadyApplied ? "quiet" : ""}`}
+                            disabled={alreadyApplied}
+                            onClick={() => applyToRole(rec)}
+                            type="button"
+                          >
+                            {alreadyApplied ? "Applied" : "Apply"}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             <div className="section-heading">
               <div>
@@ -507,248 +1138,789 @@ export function Dashboard() {
             <RoleGrid
               appliedRoleIds={appliedRoleIds}
               busyRole={busyRole}
+              currentUserId={user.user_id}
               emptyMessage={
                 roleCatalog.length
                   ? "No open roles are available right now."
-                  : "No roles are available yet. Post one from Explore roles or initialize the demo dataset with: docker compose exec api python -m app.bootstrap"
+                  : "No roles are available yet. Post one from Explore roles or initialize the demo dataset."
               }
               onApply={applyToRole}
+              onManage={() => setSection("my-roles")}
               onMatch={findMatches}
               roles={displayedRoles}
+              userSkillsLower={userSkillsLower}
             />
           </>
         )}
 
         {section === "discover" && (
           <>
-            <section className="content-card">
-              <div className="section-heading discover-heading" style={{ marginTop: 0 }}>
-                <div>
-                  <h2>Find a project that fits</h2>
-                  <p>Search by role, skill, project name, or area of work.</p>
+            <div className="tabs">
+              <button
+                className={`tab ${discoverTab === "roles" ? "active" : ""}`}
+                onClick={() => setDiscoverTab("roles")}
+                type="button"
+              >
+                Open Roles
+              </button>
+              <button
+                className={`tab ${discoverTab === "people" ? "active" : ""}`}
+                onClick={() => setDiscoverTab("people")}
+                type="button"
+              >
+                Search People (MongoDB Text Index)
+              </button>
+            </div>
+
+            {discoverTab === "people" ? (
+              <section className="content-card">
+                <div className="section-heading" style={{ marginTop: 0 }}>
+                  <div>
+                    <h2>Search collaborators by keyword</h2>
+                    <p>Powered by MongoDB weighted $text index across skills, bio, and resume.</p>
+                  </div>
                 </div>
-                <button
-                  className="button"
-                  onClick={() => setShowRoleForm((visible) => !visible)}
-                  type="button"
-                >
-                  {showRoleForm ? "Cancel" : "Post a role"}
-                </button>
-              </div>
-              <form className="search-row" onSubmit={searchRoles}>
-                <input
-                  aria-label="Search projects and roles"
-                  className="input"
-                  list="role-search-suggestions"
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Try “frontend”, “research”, or “healthcare”"
-                  value={query}
-                />
-                <datalist id="role-search-suggestions">
-                  {roleSuggestions.map((suggestion) => (
-                    <option key={suggestion} value={suggestion} />
-                  ))}
-                </datalist>
-                <button className="button" disabled={searchingRoles} type="submit">
-                  {searchingRoles ? "Searching…" : "Search roles"}
-                </button>
-              </form>
-              {showRoleForm && (
-                <form className="role-post-form" onSubmit={postRole}>
-                  <div className="form-two">
-                    <label className="field">
-                      Project name
-                      <input className="input" maxLength={160} minLength={2} name="project_name" required />
-                    </label>
-                    <label className="field">
-                      Project type
-                      <select className="input" name="project_type">
-                        {projectTypes.map((type) => (
-                          <option key={type} value={type}>{titleCase(type)}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="form-two">
-                    <label className="field">
-                      Role title
-                      <input className="input" maxLength={160} minLength={2} name="title" required />
-                    </label>
-                    <label className="field">
-                      Role area
-                      <select className="input" name="role_type">
-                        {roleTypes.map((type) => (
-                          <option key={type} value={type}>
-                            {type === "ml" ? "Machine learning" : titleCase(type)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="form-two">
-                    <label className="field">
-                      Open spots
-                      <input className="input" defaultValue={2} max={20} min={1} name="slots_total" type="number" />
-                    </label>
-                    <label className="field">
-                      Minimum experience (years)
-                      <input className="input" defaultValue={0} max={70} min={0} name="min_experience" step="0.5" type="number" />
-                    </label>
-                  </div>
-                  <label className="field">
-                    Required skills
+                <form className="search-row" onSubmit={searchPeople}>
+                  <div className="search-suggestions-wrap">
                     <input
                       className="input"
-                      maxLength={2000}
-                      name="skills"
-                      placeholder="Python, FastAPI, PostgreSQL"
-                      required
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPeopleQuery(val);
+                        if (val.trim().length < 2) setPeopleSuggestions([]);
+                        setShowPeopleSuggestions(true);
+                      }}
+                      onFocus={() => setShowPeopleSuggestions(true)}
+                      placeholder="Search by name or skill (e.g. “Avery”, “PyTorch”, “FastAPI”)"
+                      value={peopleQuery}
                     />
-                    <span className="muted">Separate skills with commas. Your role will be visible to everyone.</span>
-                  </label>
-                  <button className="button" disabled={postingRole} type="submit">
-                    {postingRole ? "Publishing role…" : "Publish role"}
+                    {showPeopleSuggestions && peopleSuggestions.length > 0 && (
+                      <div className="search-suggestions-menu" role="listbox">
+                        {peopleSuggestions.map((p) => (
+                          <button
+                            className="search-suggestion-item"
+                            key={`psug-${p.user_id}`}
+                            onClick={() => {
+                              setPeopleHits(peopleSuggestions);
+                              setPeopleSearched(true);
+                              setShowPeopleSuggestions(false);
+                            }}
+                            type="button"
+                          >
+                            <div>
+                              <strong style={{ fontSize: 13 }}>{p.full_name}</strong>
+                              <span className="muted" style={{ display: "block", fontSize: 11 }}>
+                                {p.experience_years} yrs · {p.skills.slice(0, 3).join(", ")}
+                              </span>
+                            </div>
+                            <span className="score-badge">View</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button className="button" disabled={searchingPeople} type="submit">
+                    {searchingPeople ? "Searching…" : "Search people"}
                   </button>
                 </form>
-              )}
-            </section>
-            <div className="section-heading">
-              <div>
-                <h2>{filteredRoles.length} open {filteredRoles.length === 1 ? "role" : "roles"}</h2>
-                <p>Each role is a chance to bring your skills to a real project.</p>
-              </div>
-            </div>
-            <RoleGrid
-              appliedRoleIds={appliedRoleIds}
-              busyRole={busyRole}
-              emptyMessage={
-                roleCatalog.length
-                  ? `No open roles match "${query.trim()}". Try another role, skill, or project name.`
-                  : "There are no roles to search yet. Post a role, or initialize the demo dataset with: docker compose exec api python -m app.bootstrap"
-              }
-              onApply={applyToRole}
-              onMatch={findMatches}
-              roles={displayedRoles}
-            />
-            {activeRole !== null && (
-              <section className="match-panel">
-                <h3>People whose experience complements this role</h3>
-                {matches.length === 0 ? (
-                  <div className="empty-state">No profile-visible matches were found for this role yet.</div>
-                ) : matches.map((candidate, index) => (
-                  <div className="match-row" key={`${candidate.name}-${index}`}>
-                    <span className={`avatar ${index % 2 ? "warm" : ""}`}>{initials(candidate.name)}</span>
-                    <div>
-                      <strong>{candidate.name}</strong>
-                      <span>
-                        {candidate.experience_years} yrs experience · {candidate.availability_hours} hrs/week
-                      </span>
-                      <span>{candidate.skills.slice(0, 4).join(" · ") || "Skills not listed"}</span>
+                <div className="application-list" style={{ marginTop: 18 }}>
+                  {peopleSearched && peopleHits.length === 0 ? (
+                    <div className="empty-state">
+                      No visible members matched &ldquo;{peopleQuery.trim()}&rdquo;. Note that only members who enabled profile visibility appear in search.
                     </div>
-                    <span className="match-score">{Math.round(candidate.final_score * 100)}% match</span>
-                  </div>
-                ))}
+                  ) : (
+                    peopleHits.map((person) => (
+                      <div className="application-row" key={person.user_id}>
+                        <div>
+                          <h3>{person.full_name}</h3>
+                          <p>
+                            {person.experience_years} yrs · {person.availability_hours} hrs/wk ·{" "}
+                            {person.skills.slice(0, 5).join(", ")}
+                          </p>
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <Link className="button secondary small" href={`/u/${person.user_id}`}>
+                            Profile
+                          </Link>
+                          <button
+                            className="button small"
+                            onClick={() => startDirectMessage(person.user_id, person.full_name)}
+                            type="button"
+                          >
+                            Message
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </section>
+            ) : (
+              <>
+                <section className="content-card">
+                  <div className="section-heading discover-heading" style={{ marginTop: 0 }}>
+                    <div>
+                      <h2>Find a project that fits</h2>
+                      <p>Search by role, skill, project name, or area of work.</p>
+                    </div>
+                    <button
+                      className="button"
+                      onClick={() => setShowRoleForm((visible) => !visible)}
+                      type="button"
+                    >
+                      {showRoleForm ? "Cancel" : "Post a role"}
+                    </button>
+                  </div>
+                  <form className="search-row" onSubmit={searchRoles}>
+                    <div className="search-suggestions-wrap">
+                      <input
+                        aria-label="Semantic search for projects and roles"
+                        className="input"
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          setQuery(val);
+                          if (val.trim().length < 2) setSemanticSuggestions([]);
+                          setShowSuggestions(true);
+                        }}
+                        onFocus={() => setShowSuggestions(true)}
+                        placeholder="Describe what you want to build (e.g. “backend pipeline”, “NLP research”, “cloud security”)"
+                        value={query}
+                      />
+                      {showSuggestions && semanticSuggestions.length > 0 && (
+                        <div className="search-suggestions-menu" role="listbox">
+                          {semanticSuggestions.map((item) => (
+                            <button
+                              className="search-suggestion-item"
+                              key={`sug-${item.role_id}`}
+                              onClick={() => {
+                                setRoles(semanticSuggestions);
+                                setSearchActive(true);
+                                setShowSuggestions(false);
+                              }}
+                              type="button"
+                            >
+                              <div>
+                                <strong style={{ fontSize: 13 }}>{item.title}</strong>
+                                <span className="muted" style={{ display: "block", fontSize: 11 }}>
+                                  {item.project_name} · {item.skills.slice(0, 3).join(", ")}
+                                </span>
+                              </div>
+                              {typeof item.search_score === "number" && (
+                                <span className="score-badge">
+                                  {Math.round(item.search_score * 100)}%
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <button className="button" disabled={searchingRoles} type="submit">
+                      {searchingRoles ? "Searching…" : "Semantic search"}
+                    </button>
+                    {searchActive && (
+                      <button className="button secondary" onClick={clearRoleSearch} type="button">
+                        Clear
+                      </button>
+                    )}
+                  </form>
+                  {showRoleForm && (
+                    <form className="role-post-form" onSubmit={postRole}>
+                      <div className="form-two">
+                        <label className="field">
+                          Project name
+                          <input className="input" maxLength={160} minLength={2} name="project_name" required />
+                        </label>
+                        <label className="field">
+                          Project type
+                          <select className="input" name="project_type">
+                            {projectTypes.map((type) => (
+                              <option key={type} value={type}>{titleCase(type)}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="form-two">
+                        <label className="field">
+                          Role title
+                          <input className="input" maxLength={160} minLength={2} name="title" required />
+                        </label>
+                        <label className="field">
+                          Role area
+                          <select className="input" name="role_type">
+                            {roleTypes.map((type) => (
+                              <option key={type} value={type}>
+                                {type === "ml" ? "Machine learning" : titleCase(type)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="form-two">
+                        <label className="field">
+                          Open spots
+                          <input className="input" defaultValue={2} max={20} min={1} name="slots_total" type="number" />
+                        </label>
+                        <label className="field">
+                          Minimum experience (years)
+                          <input className="input" defaultValue={0} max={70} min={0} name="min_experience" step="0.5" type="number" />
+                        </label>
+                      </div>
+                      <label className="field">
+                        Required skills
+                        <input
+                          className="input"
+                          maxLength={2000}
+                          name="skills"
+                          placeholder="Python, FastAPI, PostgreSQL"
+                          required
+                        />
+                        <span className="muted">Separate skills with commas. Your role will be visible to everyone.</span>
+                      </label>
+                      <button className="button" disabled={postingRole} type="submit">
+                        {postingRole ? "Publishing role…" : "Publish role"}
+                      </button>
+                    </form>
+                  )}
+                </section>
+                <div className="section-heading" style={{ flexWrap: "wrap" }}>
+                  <div>
+                    <h2>{screenedRoles.length} {searchActive ? "semantic " : "open "}{screenedRoles.length === 1 ? "role" : "roles"}</h2>
+                    <p>Green chips show skills you already have; amber chips show skill gaps.</p>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {(["all", "others", "mine"] as const).map((filter) => (
+                      <button
+                        className={`button small ${roleOwnerFilter === filter ? "" : "secondary"}`}
+                        key={filter}
+                        onClick={() => setRoleOwnerFilter(filter)}
+                        type="button"
+                      >
+                        {filter === "all" ? "All roles" : filter === "others" ? "From others" : "Opened by me"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <RoleGrid
+                  appliedRoleIds={appliedRoleIds}
+                  busyRole={busyRole}
+                  currentUserId={user.user_id}
+                  emptyMessage={
+                    roleCatalog.length
+                      ? `No roles matched the current filter.`
+                      : "There are no roles to search yet."
+                  }
+                  onApply={applyToRole}
+                  onManage={() => setSection("my-roles")}
+                  onMatch={findMatches}
+                  roles={displayedRoles}
+                  userSkillsLower={userSkillsLower}
+                />
+                {activeRole !== null && (
+                  <section className="match-panel">
+                    <h3>People whose experience complements this role</h3>
+                    {matches.length === 0 ? (
+                      <div className="empty-state">No profile-visible matches were found for this role yet.</div>
+                    ) : matches.map((candidate, index) => (
+                      <div className="match-row" key={`${candidate.name}-${index}`}>
+                        <span className={`avatar ${index % 2 ? "warm" : ""}`}>{initials(candidate.name)}</span>
+                        <div>
+                          <strong>{candidate.name}</strong>
+                          <span>
+                            {candidate.experience_years} yrs · {candidate.availability_hours} hrs/week
+                            {candidate.endorsement_count ? ` · ${candidate.endorsement_count} endorsements` : ""}
+                          </span>
+                          <span>{candidate.skills.slice(0, 4).join(" · ") || "Skills not listed"}</span>
+                        </div>
+                        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+                          <span className="match-score">{Math.round(candidate.final_score * 100)}% match</span>
+                          {candidate.user_id && (
+                            <>
+                              <Link className="button secondary small" href={`/u/${candidate.user_id}`}>
+                                View
+                              </Link>
+                              <button
+                                className="button small"
+                                onClick={() => startDirectMessage(candidate.user_id!, candidate.name, activeRole)}
+                                type="button"
+                              >
+                                Message
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
+              </>
             )}
           </>
         )}
 
-        {section === "profile" && (
+        {section === "my-roles" && (
+          <div style={{ display: "grid", gap: 18 }}>
+            <section className="content-card">
+              <div className="profile-heading">
+                <div>
+                  <h2>Roles you posted</h2>
+                  <p>Review applicants, accept or reject candidates, and enrich project context.</p>
+                </div>
+              </div>
+              {ownedRoles.length === 0 ? (
+                <div className="empty-state">
+                  <strong>You haven&apos;t posted any roles yet.</strong>
+                  Go to Explore roles and click &ldquo;Post a role&rdquo; to recruit collaborators.
+                </div>
+              ) : (
+                <div className="application-list">
+                  {ownedRoles.map((role) => (
+                    <div className="application-row" key={role.role_id} style={{ flexWrap: "wrap" }}>
+                      <div>
+                        <h3>{role.title} · {role.project_name}</h3>
+                        <p>
+                          {role.slots_filled}/{role.slots_total} spots filled · {role.pending_applications} pending · {role.accepted_applications} accepted
+                        </p>
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          className="button secondary small"
+                          onClick={() =>
+                            setShowContextForm(showContextForm === role.project_id ? null : role.project_id)
+                          }
+                          type="button"
+                        >
+                          Project Context
+                        </button>
+                        <button
+                          className="button small"
+                          onClick={() => openApplicants(role)}
+                          type="button"
+                        >
+                          Review Applicants ({role.total_applications})
+                        </button>
+                      </div>
+                      {showContextForm === role.project_id && (
+                        <form
+                          className="role-post-form"
+                          onSubmit={(e) => saveProjectContext(e, role.project_id)}
+                          style={{ width: "100%" }}
+                        >
+                          <label className="field">
+                            Project description (stored in MongoDB project_context)
+                            <textarea className="textarea" name="description" required placeholder="Describe goals and problem domain..." />
+                          </label>
+                          <div className="form-two">
+                            <label className="field">
+                              Team culture
+                              <input className="input" name="team_culture" placeholder="Async-first, weekly demos" />
+                            </label>
+                            <label className="field">
+                              Technologies (comma separated)
+                              <input className="input" name="required_technologies" placeholder="Python, React, MongoDB" />
+                            </label>
+                          </div>
+                          <label className="field">
+                            Tech stack notes
+                            <input className="input" name="tech_stack_notes" placeholder="FastAPI backend with Next.js frontend" />
+                          </label>
+                          <button className="button small" type="submit">Save Project Context</button>
+                        </form>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {selectedOwnedRole && (
+              <section className="content-card">
+                <div className="profile-heading">
+                  <div>
+                    <h2>Applicants for {selectedOwnedRole.title}</h2>
+                    <p>{selectedOwnedRole.project_name}</p>
+                  </div>
+                </div>
+                {roleApplicants.length === 0 ? (
+                  <div className="empty-state">No applications submitted for this role yet.</div>
+                ) : (
+                  <div className="application-list">
+                    {roleApplicants.map((app) => (
+                      <div className="application-row" key={app.application_id} style={{ flexWrap: "wrap" }}>
+                        <div>
+                          <h3>{app.full_name}</h3>
+                          <p>
+                            {app.experience_years} yrs · {app.availability_hours} hrs/wk ·{" "}
+                            {app.skills.slice(0, 5).join(", ")}
+                          </p>
+                          {app.bio && <p style={{ color: "#3d4a42", marginTop: 6 }}>{app.bio}</p>}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          {app.assessment && (
+                            <span className={`status-pill ${app.assessment.passed ? "accepted" : "rejected"}`}>
+                              Quiz: {app.assessment.score}/{app.assessment.total} ({app.assessment.percentage}%)
+                            </span>
+                          )}
+                          <span className={`status-pill ${app.status}`}>{titleCase(app.status)}</span>
+                          <button
+                            className="button secondary small"
+                            onClick={() => startDirectMessage(app.user_id, app.full_name, selectedOwnedRole.role_id)}
+                            type="button"
+                          >
+                            Message
+                          </button>
+                          {app.status === "pending" && (
+                            <>
+                              <button
+                                className="button small"
+                                onClick={() => handleApplicationDecision(app.application_id, "accepted")}
+                                type="button"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                className="button secondary small"
+                                onClick={() => handleApplicationDecision(app.application_id, "rejected")}
+                                type="button"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+
+        {section === "teams" && (
+          <div style={{ display: "grid", gap: 18 }}>
+            <section className="content-card">
+              <div className="profile-heading">
+                <div>
+                  <h2>Your project teams</h2>
+                  <p>Projects you own or have been accepted into.</p>
+                </div>
+              </div>
+              {myProjects.length === 0 ? (
+                <div className="empty-state">Join a project or post a role to form a team.</div>
+              ) : (
+                <div className="application-list">
+                  {myProjects.map((proj) => (
+                    <div className="application-row" key={proj.project_id}>
+                      <div>
+                        <h3>{proj.name}</h3>
+                        <p>{titleCase(proj.project_type)} · {proj.is_owner ? "Owner" : "Team Member"}</p>
+                      </div>
+                      <button
+                        className="button small"
+                        onClick={() => openTeam(proj.project_id)}
+                        type="button"
+                      >
+                        Open Team Workspace
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {selectedTeam && (
+              <section className="content-card">
+                <div className="profile-heading">
+                  <div>
+                    <h2>{selectedTeam.project.name} — Team</h2>
+                    <p>Led by {selectedTeam.project.owner_name}</p>
+                  </div>
+                </div>
+
+                {selectedTeam.context?.description && (
+                  <p style={{ fontSize: 13, lineHeight: 1.6, color: "#425048", marginBottom: 16 }}>
+                    {selectedTeam.context.description}
+                  </p>
+                )}
+
+                <h3 style={{ fontSize: 14, margin: "12px 0 8px" }}>Accepted Members ({selectedTeam.members.length})</h3>
+                <div className="application-list">
+                  {selectedTeam.members.map((m) => (
+                    <div className="application-row" key={`${m.user_id}-${m.role_title}`}>
+                      <div>
+                        <h3>{m.full_name} — {m.role_title}</h3>
+                        <p>{m.skills.join(", ") || "No skills listed"}</p>
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          className="button secondary small"
+                          onClick={() => startDirectMessage(m.user_id, m.full_name)}
+                          type="button"
+                        >
+                          Message
+                        </button>
+                        {m.user_id !== user.user_id && (
+                          <button
+                            className="button small"
+                            onClick={() => setEndorseTarget({ user_id: m.user_id, full_name: m.full_name })}
+                            type="button"
+                          >
+                            Endorse
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {endorseTarget && (
+                  <form className="role-post-form" onSubmit={submitEndorsement}>
+                    <strong>Endorse {endorseTarget.full_name}</strong>
+                    <div className="form-two">
+                      <label className="field">
+                        Skill
+                        <input className="input" name="skill" placeholder="Python" required />
+                      </label>
+                      <label className="field">
+                        Comment
+                        <input className="input" name="comment" placeholder="Great collaboration on the API!" />
+                      </label>
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button className="button small" type="submit">Submit Endorsement</button>
+                      <button className="button secondary small" onClick={() => setEndorseTarget(null)} type="button">Cancel</button>
+                    </div>
+                  </form>
+                )}
+
+                <h3 style={{ fontSize: 14, margin: "20px 0 8px" }}>Milestones</h3>
+                <div className="application-list">
+                  {selectedTeam.milestones.map((ms) => (
+                    <div className="application-row" key={ms.milestone_id}>
+                      <div>
+                        <h3 style={{ textDecoration: ms.completed ? "line-through" : "none" }}>{ms.title}</h3>
+                        <p>Due {new Date(ms.due_at).toLocaleDateString()}</p>
+                      </div>
+                      {selectedTeam.is_owner ? (
+                        <button
+                          className={`button small ${ms.completed ? "secondary" : ""}`}
+                          onClick={() => toggleMilestone(ms.milestone_id, ms.completed, selectedTeam.project.project_id)}
+                          type="button"
+                        >
+                          {ms.completed ? "Completed ✓" : "Mark Done"}
+                        </button>
+                      ) : (
+                        <span className={`status-pill ${ms.completed ? "accepted" : "pending"}`}>
+                          {ms.completed ? "Done" : "In progress"}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {selectedTeam.is_owner && (
+                  <form
+                    className="search-row"
+                    onSubmit={(e) => addMilestone(e, selectedTeam.project.project_id)}
+                    style={{ marginTop: 12 }}
+                  >
+                    <input className="input" name="title" placeholder="New milestone title" required />
+                    <input className="input" name="due_at" required type="date" />
+                    <button className="button small" type="submit">Add</button>
+                  </form>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+
+        {section === "messages" && (
           <section className="content-card">
-            <div className="profile-heading">
-              <div>
-                <h2>Tell people how you like to work</h2>
-                <p>Your profile helps teams understand your experience and interests.</p>
+            <div className="split-grid">
+              <div className="thread-list">
+                <strong style={{ fontSize: 13, marginBottom: 4 }}>Conversations</strong>
+                {threads.length === 0 && !composeRecipient ? (
+                  <p className="muted" style={{ fontSize: 12 }}>
+                    No messages yet. Message a matched candidate or applicant to start a conversation.
+                  </p>
+                ) : (
+                  threads.map((t) => (
+                    <button
+                      className={`thread-item ${activeThread?.thread_id === t.thread_id ? "active" : ""}`}
+                      key={t.thread_id}
+                      onClick={() => openThread(t)}
+                      type="button"
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <strong style={{ fontSize: 13 }}>{t.other_user_name}</strong>
+                        {t.unread_count > 0 && <span className="nav-badge">{t.unread_count}</span>}
+                      </div>
+                      <p className="muted" style={{ margin: "4px 0 0", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {t.last_body}
+                      </p>
+                    </button>
+                  ))
+                )}
               </div>
-              <span className="score-badge">{profileCompletion}% complete</span>
+
+              <div style={{ display: "flex", flexDirection: "column", minHeight: 360, border: "1px solid var(--line)", borderRadius: 10, padding: 14 }}>
+                {activeThread || composeRecipient ? (
+                  <>
+                    <div style={{ borderBottom: "1px solid var(--line)", paddingBottom: 10, marginBottom: 12 }}>
+                      <strong>{activeThread?.other_user_name ?? composeRecipient?.name}</strong>
+                    </div>
+                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, overflowY: "auto", maxHeight: 340, marginBottom: 12 }}>
+                      {threadMessages.map((msg) => (
+                        <div
+                          className={`message-bubble ${msg.sender_id === user.user_id ? "mine" : "theirs"}`}
+                          key={msg.id}
+                        >
+                          {msg.body}
+                        </div>
+                      ))}
+                    </div>
+                    <form className="search-row" onSubmit={sendMessage}>
+                      <input
+                        className="input"
+                        onChange={(e) => setMessageDraft(e.target.value)}
+                        placeholder="Write a message..."
+                        value={messageDraft}
+                      />
+                      <button className="button small" type="submit">Send</button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="empty-state">Select a conversation to view messages.</div>
+                )}
+              </div>
             </div>
-            <form className="profile-form" onSubmit={saveProfile}>
-              <label className="field">
-                Full name
-                <input
-                  className="input"
-                  defaultValue={profile.full_name}
-                  maxLength={120}
-                  minLength={2}
-                  name="full_name"
-                  required
-                />
-              </label>
-              <div className="form-two">
-                <label className="field">
-                  Experience (years)
-                  <input
-                    className="input"
-                    defaultValue={profile.experience_years}
-                    max={70}
-                    min={0}
-                    name="experience_years"
-                    step="0.5"
-                    type="number"
-                  />
-                </label>
-                <label className="field">
-                  Weekly availability (hours)
-                  <input
-                    className="input"
-                    defaultValue={profile.availability_hours}
-                    max={80}
-                    min={0}
-                    name="availability_hours"
-                    type="number"
-                  />
-                </label>
-              </div>
-              <label className="field">
-                About you
-                <textarea
-                  className="textarea"
-                  defaultValue={profile.bio}
-                  maxLength={5000}
-                  name="bio"
-                  placeholder="A short introduction: what you do, what interests you, and how you work best."
-                />
-              </label>
-              <label className="field">
-                Skills
-                <input
-                  className="input"
-                  defaultValue={profile.skills.join(", ")}
-                  name="skills"
-                  placeholder="Python, product design, data analysis"
-                />
-                <span className="muted">Separate skills with commas.</span>
-              </label>
-              <label className="field">
-                Selected projects
-                <textarea
-                  className="textarea"
-                  defaultValue={profile.projects.join("\n")}
-                  name="projects"
-                  placeholder="One project per line"
-                />
-              </label>
-              <label className="field">
-                Experience and interests
-                <textarea
-                  className="textarea"
-                  defaultValue={profile.resume_text}
-                  maxLength={20000}
-                  name="resume_text"
-                  placeholder="Add relevant experience, tools you know, or the kinds of problems you enjoy solving."
-                />
-              </label>
-              <label className="visibility-row">
-                <input defaultChecked={profile.profile_visible} name="profile_visible" type="checkbox" />
-                Make my profile available for teammate matching
-              </label>
-              <div>
-                <button className="button" disabled={busyProfile} type="submit">
-                  {busyProfile ? "Saving profile…" : "Save profile"}
-                </button>
-              </div>
-            </form>
           </section>
+        )}
+
+        {section === "profile" && (
+          <div style={{ display: "grid", gap: 18 }}>
+            <section className="content-card">
+              <div className="profile-heading">
+                <div>
+                  <h2>Tell people how you like to work</h2>
+                  <p>Your profile helps teams understand your experience and interests.</p>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  {profile.profile_visible && (
+                    <Link className="button secondary small" href={`/u/${user.user_id}`}>
+                      View public profile
+                    </Link>
+                  )}
+                  <span className="score-badge">{profileCompletion}% complete</span>
+                </div>
+              </div>
+              <form className="profile-form" onSubmit={saveProfile}>
+                <label className="field">
+                  Full name
+                  <input
+                    className="input"
+                    defaultValue={profile.full_name}
+                    maxLength={120}
+                    minLength={2}
+                    name="full_name"
+                    required
+                  />
+                </label>
+                <div className="form-two">
+                  <label className="field">
+                    Experience (years)
+                    <input
+                      className="input"
+                      defaultValue={profile.experience_years}
+                      max={70}
+                      min={0}
+                      name="experience_years"
+                      step="0.5"
+                      type="number"
+                    />
+                  </label>
+                  <label className="field">
+                    Weekly availability (hours)
+                    <input
+                      className="input"
+                      defaultValue={profile.availability_hours}
+                      max={80}
+                      min={0}
+                      name="availability_hours"
+                      type="number"
+                    />
+                  </label>
+                </div>
+                <label className="field">
+                  About you
+                  <textarea
+                    className="textarea"
+                    defaultValue={profile.bio}
+                    maxLength={5000}
+                    name="bio"
+                    placeholder="A short introduction: what you do, what interests you, and how you work best."
+                  />
+                </label>
+                <label className="field">
+                  Skills
+                  <input
+                    className="input"
+                    defaultValue={profile.skills.join(", ")}
+                    name="skills"
+                    placeholder="Python, product design, data analysis"
+                  />
+                  <span className="muted">Separate skills with commas.</span>
+                </label>
+                <label className="field">
+                  Selected projects
+                  <textarea
+                    className="textarea"
+                    defaultValue={profile.projects.join("\n")}
+                    name="projects"
+                    placeholder="One project per line"
+                  />
+                </label>
+                <label className="field">
+                  Experience and interests
+                  <textarea
+                    className="textarea"
+                    defaultValue={profile.resume_text}
+                    maxLength={20000}
+                    name="resume_text"
+                    placeholder="Add relevant experience, tools you know, or the kinds of problems you enjoy solving."
+                  />
+                </label>
+                <label className="visibility-row">
+                  <input defaultChecked={profile.profile_visible} name="profile_visible" type="checkbox" />
+                  Make my profile available for teammate matching &amp; public link
+                </label>
+                <div>
+                  <button className="button" disabled={busyProfile} type="submit">
+                    {busyProfile ? "Saving profile…" : "Save profile"}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            {auditHistory.length > 0 && (
+              <section className="content-card">
+                <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Recent profile changes (MongoDB Audit Log · 90d TTL)</h3>
+                <div className="application-list">
+                  {auditHistory.slice(0, 5).map((entry) => (
+                    <div className="application-row" key={entry.id}>
+                      <div>
+                        <strong>{titleCase(entry.action)}</strong>
+                        <p>Changed: {entry.changed_fields.join(", ")}</p>
+                      </div>
+                      <span className="muted" style={{ fontSize: 11 }}>
+                        {new Date(entry.timestamp).toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         )}
 
         {section === "applications" && (
@@ -774,7 +1946,14 @@ export function Dashboard() {
                       <h3>{application.role_title}</h3>
                       <p>{application.project_name} · Applied {new Date(application.applied_at).toLocaleDateString()}</p>
                     </div>
-                    <span className={`status-pill ${application.status}`}>{titleCase(application.status)}</span>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      {application.assessment && (
+                        <span className={`status-pill ${application.assessment.passed ? "accepted" : "rejected"}`}>
+                          Quiz: {application.assessment.score}/{application.assessment.total} ({application.assessment.percentage}%)
+                        </span>
+                      )}
+                      <span className={`status-pill ${application.status}`}>{titleCase(application.status)}</span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -783,31 +1962,150 @@ export function Dashboard() {
         )}
 
         {section === "insights" && (
-          <section className="content-card">
-            <div className="profile-heading">
-              <div>
-                <h2>Project activity</h2>
-                <p>A snapshot of applications across the SkillSync community.</p>
-              </div>
-            </div>
-            {analytics.length === 0 ? (
-              <div className="empty-state">Project insights will appear as teams receive applications.</div>
-            ) : (
-              <div className="application-list">
-                {analytics.map((project) => (
-                  <div className="application-row" key={project.project_id}>
-                    <div>
-                      <h3>{project.name}</h3>
-                      <p>{project.total_applications} applications · {project.pending} awaiting a response</p>
-                    </div>
-                    <span className="status-pill accepted">{project.accepted} accepted</span>
+          <div style={{ display: "grid", gap: 18 }}>
+            {platformInsights && (
+              <>
+                <div className="metric-grid">
+                  <div className="metric-card">
+                    <span className="metric-label">Embedding coverage (MongoDB)</span>
+                    <strong className="metric-value">{platformInsights.embedding_coverage.coverage_pct}%</strong>
+                    <span className="metric-note">
+                      {platformInsights.embedding_coverage.with_embedding} / {platformInsights.embedding_coverage.total_profiles} profiles indexed
+                    </span>
                   </div>
-                ))}
-              </div>
+                  <div className="metric-card">
+                    <span className="metric-label">Total applications (PostgreSQL)</span>
+                    <strong className="metric-value">{platformInsights.application_funnel.total_applications}</strong>
+                    <span className="metric-note">
+                      {platformInsights.application_funnel.accepted} accepted · {platformInsights.application_funnel.pending} pending
+                    </span>
+                  </div>
+                  <div className="metric-card">
+                    <span className="metric-label">Top skill in supply (MongoDB $unwind)</span>
+                    <strong className="metric-value">
+                      {platformInsights.skill_supply[0]?.skill ?? "—"}
+                    </strong>
+                    <span className="metric-note">
+                      {platformInsights.skill_supply[0]?.count ?? 0} member profiles
+                    </span>
+                  </div>
+                </div>
+
+                <section className="content-card">
+                  <div className="profile-heading">
+                    <div>
+                      <h2>Skill demand vs. supply gap</h2>
+                      <p>Cross-database analytics: open role requirements (PostgreSQL) vs member portfolios (MongoDB).</p>
+                    </div>
+                  </div>
+                  <div className="application-list">
+                    {platformInsights.skill_demand_gap.map((row) => (
+                      <div className="application-row" key={row.skill} style={{ display: "block" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                          <strong>{titleCase(row.skill)}</strong>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {row.demand} open roles · {row.supply} candidates
+                          </span>
+                        </div>
+                        <div className="bar-track">
+                          <div
+                            className="bar-fill"
+                            style={{ width: `${Math.min(100, Math.round((row.supply / Math.max(1, row.demand * 15)) * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </>
             )}
-          </section>
+
+            <section className="content-card">
+              <div className="profile-heading">
+                <div>
+                  <h2>Project activity (PostgreSQL View)</h2>
+                  <p>Live snapshot from project_application_summary.</p>
+                </div>
+              </div>
+              {analytics.length === 0 ? (
+                <div className="empty-state">Project insights will appear as teams receive applications.</div>
+              ) : (
+                <div className="application-list">
+                  {analytics.map((project) => (
+                    <div className="application-row" key={project.project_id}>
+                      <div>
+                        <h3>{project.name}</h3>
+                        <p>{project.total_applications} applications · {project.pending} awaiting a response</p>
+                      </div>
+                      <span className="status-pill accepted">{project.accepted} accepted</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         )}
       </section>
+
+      {activeAssessment && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-card">
+            <div className="profile-heading" style={{ marginBottom: 14 }}>
+              <div>
+                <span className="eyebrow">Role Knowledge Check</span>
+                <h2 style={{ marginTop: 6 }}>{activeAssessment.role.title}</h2>
+                <p>Complete this 3-question evaluation to submit your application.</p>
+              </div>
+              <button
+                className="button secondary small"
+                onClick={() => setActiveAssessment(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+            <form onSubmit={submitApplicationWithAssessment} style={{ display: "grid", gap: 16 }}>
+              {modalError && <div className="error-message" role="alert">{modalError}</div>}
+              {activeAssessment.questions.map((q, qIdx) => (
+                <div key={q.index} style={{ display: "grid", gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>
+                    {qIdx + 1}. [{q.topic}] {q.question}
+                  </strong>
+                  {q.options.map((opt, oIdx) => {
+                    const checked = activeAssessment.answers[qIdx] === oIdx;
+                    return (
+                      <label className={`quiz-option ${checked ? "selected" : ""}`} key={oIdx}>
+                        <input
+                          checked={checked}
+                          name={`q-${qIdx}`}
+                          onChange={() =>
+                            setActiveAssessment((prev) => {
+                              if (!prev) return null;
+                              const next = [...prev.answers];
+                              next[qIdx] = oIdx;
+                              return { ...prev, answers: next };
+                            })
+                          }
+                          type="radio"
+                        />
+                        <span>{opt}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ))}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+                <button className="button secondary" onClick={() => setActiveAssessment(null)} type="button">
+                  Cancel
+                </button>
+                <button className="button" disabled={submittingApplication} type="submit">
+                  {submittingApplication ? "Submitting…" : "Submit Application"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {notice && <div className="toast" role="status">{notice}</div>}
     </main>
@@ -818,16 +2116,22 @@ function RoleGrid({
   roles,
   appliedRoleIds,
   busyRole,
+  currentUserId,
   emptyMessage,
   onApply,
+  onManage,
   onMatch,
+  userSkillsLower,
 }: {
   roles: Role[];
   appliedRoleIds: Set<number>;
   busyRole: number | null;
+  currentUserId: number;
   emptyMessage: string;
   onApply: (role: Role) => void;
+  onManage: () => void;
   onMatch: (role: Role) => void;
+  userSkillsLower: Set<string>;
 }) {
   if (!roles.length) {
     return (
@@ -842,6 +2146,7 @@ function RoleGrid({
       {roles.map((role) => {
         const remaining = Math.max(0, role.slots_total - role.slots_filled);
         const alreadyApplied = appliedRoleIds.has(role.role_id);
+        const isMine = role.owner_id === currentUserId;
         return (
           <article className="role-card" key={role.role_id}>
             <div className="role-card-top">
@@ -849,12 +2154,27 @@ function RoleGrid({
                 <h3>{role.title}</h3>
                 <p>{role.project_name}</p>
               </div>
-              <span className="role-availability">{remaining} {remaining === 1 ? "spot" : "spots"}</span>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                <span className="role-availability">{remaining} {remaining === 1 ? "spot" : "spots"}</span>
+                {isMine && <span className="status-pill accepted">Opened by you</span>}
+                {typeof role.search_score === "number" && (
+                  <span className="score-badge">{Math.round(role.search_score * 100)}% match</span>
+                )}
+              </div>
             </div>
             <div className="skill-list">
-              {role.skills.slice(0, 3).map((skill) => (
-                <span className="skill-chip" key={skill}>{skill}</span>
-              ))}
+              {role.skills.slice(0, 4).map((skill) => {
+                const hasSkill = userSkillsLower.has(skill.toLowerCase());
+                return (
+                  <span
+                    className={`skill-chip ${userSkillsLower.size > 0 ? (hasSkill ? "matched" : "missing") : ""}`}
+                    key={skill}
+                  >
+                    {userSkillsLower.size > 0 ? (hasSkill ? "✓ " : "+ ") : ""}
+                    {skill}
+                  </span>
+                );
+              })}
               <span className="skill-chip">{titleCase(role.project_type)}</span>
             </div>
             <div className="role-card-footer">
@@ -866,14 +2186,20 @@ function RoleGrid({
               >
                 {busyRole === role.role_id ? "Finding people…" : "Find teammates"}
               </button>
-              <button
-                className={`button small ${alreadyApplied ? "quiet" : ""}`}
-                disabled={alreadyApplied || remaining === 0}
-                onClick={() => onApply(role)}
-                type="button"
-              >
-                {alreadyApplied ? "Applied" : remaining === 0 ? "Full" : "Apply"}
-              </button>
+              {isMine ? (
+                <button className="button small" onClick={onManage} type="button">
+                  Manage
+                </button>
+              ) : (
+                <button
+                  className={`button small ${alreadyApplied ? "quiet" : ""}`}
+                  disabled={alreadyApplied || remaining === 0}
+                  onClick={() => onApply(role)}
+                  type="button"
+                >
+                  {alreadyApplied ? "Applied" : remaining === 0 ? "Full" : "Apply"}
+                </button>
+              )}
             </div>
           </article>
         );

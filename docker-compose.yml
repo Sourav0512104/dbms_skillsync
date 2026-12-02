@@ -35,6 +35,7 @@ services:
       retries: 20
 
   api:
+    image: skillsync-backend:latest
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -71,9 +72,8 @@ services:
       start_period: 30s
 
   seed:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+    image: skillsync-backend:latest
+    pull_policy: never
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://skillsync:skillsync@postgres:5432/skillsync}
       MONGO_URL: mongodb://mongo:27017
